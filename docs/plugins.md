@@ -153,18 +153,17 @@ only checked for shape until a row is decrypted.
   absent. Only an explicit reset clears it. Reading never creates a key.
 - Changing a slot's request policy, disabling, uninstalling or recovering a
   plugin removes its saved values before the change applies. Changing only a
-  label keeps them. While a credential is read for a request, until Buzz hands
-  the request to the network, saving, Clear, Reset and plugin management report
-  that it's busy, even for an unrelated plugin. After that the request runs on
-  its own copy of the value, so they can go ahead, and a sign-out's cleanup of
-  that plugin home waits for the request to end. Settings can still show every
-  status. At most four requests run at once.
-- A plugin change, page reload, sign-out, Clear or Reset before a request is
-  handed to the network stops it, and nothing is sent. After that, Buzz stops
-  waiting for the response and discards it; the outcome is unknown and nothing
-  is undone. A value saved meanwhile doesn't change a request already sent:
-  echoes of the value it was sent with are still replaced. Any plugin change
-  before its answer is chosen discards that answer too.
+  label keeps them. While Buzz prepares a credential request, saving, Clear,
+  Reset or plugin management can report that the vault is busy. Once Buzz
+  sends it, those operations can proceed. Sign-out cleanup still waits for
+  the request to end. Each copy of Buzz runs at most four credential requests
+  at once.
+- In the same copy of Buzz, Clear stops that plugin’s pending requests. Reset,
+  page reload and sign-out stop all pending credential requests. For a request
+  already sent, Buzz discards the response and reports an unknown outcome.
+  A replacement or a change to the saved value from another copy cannot
+  recall a sent request. Buzz still removes echoes of the original value.
+  Replacing the plugin registry in any copy invalidates the response.
 - Sign out is recorded beside the app's data, shared by every copy using that
   data folder, and the next launch finishes it: it removes the departing
   identity's key and saved values from the plugin home bound there, and Sign out

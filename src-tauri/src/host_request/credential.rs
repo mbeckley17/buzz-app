@@ -2,21 +2,15 @@
 //!
 //! Its URL must be spelled one way, at an origin, method and directory its
 //! slot declares; the credential's header can't also come from the plugin.
-//! Admission and the vault's read locks belong to the request's own task
-//! until the handoff, and the sign-out's fence until it really ends, whether
-//! or not its caller is still waiting. Once handed off, the request carries
-//! copies of the value it read, so Save, Clear, Reset and management may
-//! commit while it waits on the network; its answer is then decided under
-//! the vault's admission again, which none of them commits across. Reading
-//! the key takes a custody worker's place; checking the response is the
-//! request's own blocking step and takes none, so busy key-store work can't
-//! cost an answer that already arrived. The request is handed to the network
-//! only while nothing has retired it, and its answer comes back only if still
-//! nothing has, the release still stands and the whole response is text the
-//! echo scrubber covers. Retirement after the handoff stops receiving and
-//! drops the response. A failure before the handoff says nothing was sent; a
-//! request handed off is never recalled or retried, and after that a failure
-//! means its outcome is unknown.
+//! The request task owns the vault read locks until dispatch, then keeps
+//! only the sign-out lock while awaiting the response. The original value
+//! travels with the request and its echo scrubber, so a later save cannot
+//! change either. The final check excludes management and sign-out while
+//! choosing the answer. It needs no key-store worker.
+//!
+//! Local retirement stops dispatch or discards an outstanding response.
+//! An issued request is never retried. A failed or repeated call can report
+//! that nothing was sent only while its call ID remains unspent.
 
 use super::scrub::{decode, Refused, Scrubber, Work};
 use super::*;
@@ -27,8 +21,8 @@ use buzzodz_plugins::Manager;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
-/// Consumes a requestOnce envelope for this request's fingerprint.
-pub(crate) type Consume = Box<dyn FnOnce([u8; 32]) -> Result<(), String> + Send>;
+/// The same protected POST authority for checking a refusal and committing a send.
+pub(super) type Authorize = Arc<dyn Fn(Claim) -> Result<(), String> + Send + Sync>;
 
 const MAIN_ONLY: &str = "Credential requests require the main view";
 const SPELLING: &str =
@@ -62,8 +56,6 @@ struct Prepared {
     method: reqwest::Method,
     headers: HeaderMap,
     body: Option<String>,
-    /// The caller's header names as given, before a map could merge them.
-    names: Vec<String>,
 }
 impl Prepared {
     /// Whether `slot` declares this request's origin, method and directory,
@@ -79,10 +71,7 @@ impl Prepared {
                     .path_prefixes
                     .iter()
                     .any(|p| path.starts_with(p.as_str())))
-            || self
-                .names
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(&slot.header))
+            || self.headers.contains_key(&slot.header)
         {
             return Err(UNDECLARED.into());
         }
@@ -155,14 +144,12 @@ fn prepare(request: &HostRequest) -> Result<Prepared, String> {
         method,
         headers,
         body: request.body.clone(),
-        names: request.headers.keys().cloned().collect(),
     })
 }
 
 /// The slot's header, marked sensitive: the raw value, or `<scheme> <value>`.
 fn credential_header(slot: &SecretSlot, value: &[u8]) -> Result<(HeaderName, HeaderValue), String> {
-    let name = HeaderName::from_bytes(slot.header.to_ascii_lowercase().as_bytes())
-        .map_err(|_| UNDECLARED.to_owned())?;
+    let name = HeaderName::from_bytes(slot.header.as_bytes()).map_err(|_| UNDECLARED.to_owned())?;
     let mut text = Zeroizing::new(Vec::with_capacity(slot.scheme.len() + 1 + value.len()));
     if !slot.scheme.is_empty() {
         text.extend_from_slice(slot.scheme.as_bytes());
@@ -176,7 +163,7 @@ fn credential_header(slot: &SecretSlot, value: &[u8]) -> Result<(HeaderName, Hea
 
 /// Send `request` with plugin `id`'s credential `slot`, as `label` asked.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn send(
+pub(super) async fn send(
     secrets: &HostSecrets,
     manager: Manager,
     identity: &IdentityHost,
@@ -184,7 +171,7 @@ pub(crate) async fn send(
     id: String,
     revision: String,
     request: HostRequest,
-    once: Option<Consume>,
+    once: Option<Authorize>,
 ) -> Result<HostResponse, String> {
     let admitted = (|| {
         let deadline = tokio::time::Instant::now() + request_deadline(request.timeout_ms)?;
@@ -199,8 +186,14 @@ pub(crate) async fn send(
         let (live, waiter) = secrets.admit_request(identity, &id)?;
         Ok((deadline, slot, prepared, live, waiter))
     })();
-    let (deadline, slot, prepared, live, waiter) = admitted.map_err(unsent)?;
-    let fingerprint = request.fingerprint();
+    // A retry can fail before it reaches issue (for example, after Clear).
+    // Only promise no delivery if this call ID is still unspent.
+    let refused = |error| unsent(error, once.as_ref());
+    let (deadline, slot, prepared, live, waiter) = admitted.map_err(refused)?;
+    let consume = once.clone().map(|authorize| {
+        let fingerprint = request.fingerprint();
+        move || authorize(Claim::Consume(fingerprint))
+    });
     let work = run(
         live,
         manager,
@@ -208,17 +201,18 @@ pub(crate) async fn send(
         (id, revision, slot),
         prepared,
         deadline,
-        once.map(|consume| move || consume(fingerprint)),
+        consume,
     );
     let task = tauri::async_runtime::spawn(work);
     // Past the deadline the caller is answered; the request's own task keeps
     // what it holds until it ends, and can no longer be sent or delivered.
     match tokio::time::timeout_at(deadline, task).await {
+        Ok(Ok(Err(error))) if !waiter.issued() => Err(refused(error)),
         Ok(Ok(result)) => result,
-        Ok(Err(_)) if waiter.issued() => Err(WORKER.into()),
-        Ok(Err(_)) => Err(unsent("Credential work stopped unexpectedly".into())),
+        Ok(Err(_)) if waiter.settle() => Err(WORKER.into()),
+        Ok(Err(_)) => Err(refused("Credential work stopped unexpectedly".into())),
         Err(_) if waiter.settle() => Err(TIMED_OUT.into()),
-        Err(_) => Err(LATE_REQUEST.into()),
+        Err(_) => Err(refused(LATE_REQUEST.into())),
     }
 }
 
@@ -263,7 +257,7 @@ async fn run(
         // The header and the scrubber carry their own copies of the value.
         Ok::<_, String>((live, pending, target, lease.in_flight(), scrubber))
     };
-    let (live, pending, target, in_flight, scrubber) = issued.await.map_err(unsent)?;
+    let (live, pending, target, in_flight, scrubber) = issued.await?;
     // Issued: from here on, a failure can't say what the server did.
     let raw = tokio::select! {
         received = tokio::time::timeout_at(deadline, receive(pending)) => {
@@ -308,9 +302,17 @@ async fn run(
 /// A refusal before the handoff, which says so. One that already can't say
 /// what happened, like a once envelope spent by an earlier delivery, keeps
 /// saying that.
-fn unsent(error: String) -> String {
+fn unsent(error: String, once: Option<&Authorize>) -> String {
     let lower = error.to_ascii_lowercase();
-    if lower.ends_with("nothing was sent") || lower.ends_with("outcome unknown") {
+    if lower.ends_with("outcome unknown") {
+        return error;
+    }
+    if let Some(check) = once {
+        if let Err(previous) = check(Claim::Check) {
+            return previous;
+        }
+    }
+    if lower.ends_with("nothing was sent") {
         error
     } else {
         format!("{error}; nothing was sent")
