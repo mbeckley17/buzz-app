@@ -1370,8 +1370,13 @@ impl Vault {
         }
         let Some(file) = self.root.lock_file(&self.root.owner_lock(viewer), create)? else {
             // Without the owner's lock, neither a vault nor a staged write is safe to clear.
-            if self.root.list(Some(viewer))?.contains_key(viewer) {
-                return Err(Error::Unreadable);
+            if let Some(files) = self.root.list(Some(viewer))?.get(viewer) {
+                // A first save may have created the lock since we looked.
+                return Err(if files.lock {
+                    Error::Busy
+                } else {
+                    Error::Unreadable
+                });
             }
             return Ok(None);
         };
@@ -1437,17 +1442,16 @@ impl Vault {
         let Some(_admitted) = self.admit()? else {
             return Ok(unsaved);
         };
-        let Some(_owner) = self.owner(viewer, false, false)? else {
-            return Ok(unsaved);
+        let unreadable = || (SlotState::Unreadable, Fingerprint(Seen::Unknown));
+        let _owner = match self.owner(viewer, false, false) {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return Ok(unsaved),
+            Err(Error::Unreadable) => return Ok(unreadable()),
+            Err(error) => return Err(error),
         };
         let owner = match self.root.read_owner(viewer) {
             Ok(owner) => owner,
-            Err(Error::Invalid(_)) => {
-                return Ok((
-                    SlotState::Unreadable,
-                    Fingerprint::of(None, namespace, plugin, &slot.id),
-                ))
-            }
+            Err(Error::Invalid(_)) => return Ok(unreadable()),
             Err(error) => return Err(error),
         };
         let seen = Fingerprint::of(Some(owner.as_ref()), namespace, plugin, &slot.id);

@@ -366,6 +366,8 @@ fn a_missing_owner_lock_cannot_hide_a_saved_credential_from_clear() {
         f.vault.clear(A, &profile, PLUGIN, "api"),
         Err(Error::Unreadable)
     );
+    let status = || f.vault.status(A, &profile, PLUGIN, &api()).unwrap().0;
+    assert_eq!(status(), SlotState::Unreadable);
     assert!(!f.root.owner_lock(A).exists());
     let temp = f.root.owners().join(format!("{A}.vault.abc123.tmp"));
     fs::rename(f.root.owner_file(A), &temp).unwrap();
@@ -373,8 +375,10 @@ fn a_missing_owner_lock_cannot_hide_a_saved_credential_from_clear() {
         f.vault.clear(A, &profile, PLUGIN, "api"),
         Err(Error::Unreadable)
     );
+    assert_eq!(status(), SlotState::Unreadable);
     f.vault.reset(A).unwrap();
     assert!(!temp.exists());
+    assert_eq!(status(), SlotState::Missing);
     assert_eq!(
         f.vault.read(A, &profile, PLUGIN, &api()),
         Err(Error::Missing)
