@@ -807,7 +807,7 @@ export function createUnread({
     if (event.pubkey !== viewer) return false;
     const entry = byId.get(event.id);
     return entry
-      ? !agentMention(entry, isDm(entry.channelId))
+      ? !agentMention(entry)
       : !(mentionsViewer(event) && relayedAuthor(event));
   }
   /** For a message its signer, the viewer or a teammate, relayed for their
@@ -1171,9 +1171,9 @@ export function createUnread({
     entry.mentioned || conversation(entry);
   /** A quiet agent message that still counts as a mention of the viewer:
    * every contribution naming its conversation now keeps mentions quiet
-   * unless one says they count. A DM tags its recipient, so it has none. */
-  const agentMention = (entry: Evidence, dm: boolean) => {
-    if (!entry.agentQuiet || !entry.mentioned || dm) return false;
+   * unless one says they count. Never in a DM, which is never quiet. */
+  const agentMention = (entry: Evidence) => {
+    if (!entry.agentQuiet || !entry.mentioned) return false;
     const current = quietAgents?.match(
       entry.channelId,
       quietRoot(entry.event),
@@ -1185,14 +1185,14 @@ export function createUnread({
   };
   /** An agent's message that stays quiet: it is not a mention that still
    * counts. */
-  const quietAgentRow = (id: string, dm: boolean) => {
+  const quietAgentRow = (id: string) => {
     const entry = byId.get(id);
-    return !!entry?.agentQuiet && !agentMention(entry, dm);
+    return !!entry?.agentQuiet && !agentMention(entry);
   };
   /** The viewer wrote it: a message the viewer signed, except one relaying
    * the viewer's verified agent that counts as that agent's mention. */
-  const selfAuthored = (entry: Evidence, dm: boolean) =>
-    entry.event.pubkey === viewer && !agentMention(entry, dm);
+  const selfAuthored = (entry: Evidence) =>
+    entry.event.pubkey === viewer && !agentMention(entry);
   /** Top-level posts always count. A reply counts only in the viewer's own
    * conversations, or when it is a DM, mentions the viewer, or is broadcast.
    * Quiet agent messages never count, except a quiet-agent mention that
@@ -1200,7 +1200,7 @@ export function createUnread({
   const relevant = (entry: Evidence, dm: boolean) =>
     !entry.quiet &&
     (entry.agentQuiet
-      ? agentMention(entry, dm)
+      ? agentMention(entry)
       : !entry.parentId ||
         dm ||
         entry.mentioned ||
@@ -1233,7 +1233,7 @@ export function createUnread({
     const { event } = entry;
     // Coordination between agents is never unread for people, whatever
     // read state or unread intent says.
-    if (selfAuthored(entry, dm) || entry.quiet) return false;
+    if (selfAuthored(entry) || entry.quiet) return false;
     // Explicit per-message unread intent wins, on a quiet agent message too;
     // otherwise replies outside the viewer's conversations are not unread.
     if (reads.localUnread(`msg:${event.id}`)) return true;
@@ -1448,8 +1448,7 @@ export function createUnread({
     // A quiet agent message earns none, even when it mentions the viewer,
     // unless its conversation still counts agents' mentions.
     if (entry.quiet) return undefined;
-    if (entry.agentQuiet)
-      return agentMention(entry, dm) ? "mention" : undefined;
+    if (entry.agentQuiet) return agentMention(entry) ? "mention" : undefined;
     return dm
       ? "direct"
       : entry.mentioned
@@ -1479,7 +1478,7 @@ export function createUnread({
     if (!event || channelOf(event) !== channelId || !contentKind(event))
       return unknown;
     const entry = byId.get(messageId);
-    if (!entry || entry.quiet || selfAuthored(entry, isDm(channelId)))
+    if (!entry || entry.quiet || selfAuthored(entry))
       return Object.freeze({
         status: "ineligible",
         unread: false,
@@ -1566,10 +1565,8 @@ export function createUnread({
     let latest: RelayEvent | undefined, oldest: RelayEvent | undefined;
     for (const entry of byChannel.get(target.channelId) ?? []) {
       const event = entry.event;
-      // A quiet agent message is not news: it leaves a hidden DM hidden.
       if (
         target.kind === "channel" &&
-        !entry.agentQuiet &&
         (!latest ||
           event.created_at > latest.created_at ||
           (event.created_at === latest.created_at && event.id < latest.id))
@@ -2042,7 +2039,7 @@ export function createUnread({
         const evidence = channelEvidence.filter((entry) => {
           want(entry, dm);
           return (
-            !selfAuthored(entry, dm) &&
+            !selfAuthored(entry) &&
             (!!category(entry, dm) ||
               (session && !entry.parentId && !entry.quiet && !entry.agentQuiet))
           );
@@ -2094,7 +2091,7 @@ export function createUnread({
                 !row.membership &&
                 row.audience !== "agents" &&
                 row.authorId !== viewer &&
-                !quietAgentRow(row.id, dm) &&
+                !quietAgentRow(row.id) &&
                 !elsewhere.has(row.id) &&
                 (!best || order(event, best) > 0)
                 ? event
@@ -2629,7 +2626,7 @@ export function createUnread({
   // walk up an old thread.
   function want(entry: Evidence, dm: boolean) {
     const { channelId, parentId, threadRootId } = entry;
-    if (!parentId || selfAuthored(entry, dm)) return;
+    if (!parentId || selfAuthored(entry)) return;
     // Activity groups unread thread replies by root, and a thread read mark
     // reads a broadcast only by its root, so fetch a root the sampled window
     // dropped for a followed thread or for an unread reply in it that lights
@@ -4304,16 +4301,13 @@ export function createUnread({
       indexEvidence();
       if (!quietAgentIds.has(id)) return undefined;
       const entry = byId.get(id);
-      return entry && agentMention(entry, isDm(entry.channelId))
-        ? "mention"
-        : "quiet";
+      return entry && agentMention(entry) ? "mention" : "quiet";
     },
     /** When the channel's newest retained message that is not quiet was
      * posted: agents' messages where agents are quiet and agents-audience
      * coordination are skipped, a mention that still counts is not. */
     latestEligible(channelId: string) {
       indexEvidence();
-      const dm = isDm(channelId);
       let latest: RelayEvent | undefined;
       for (const entry of byChannel.get(channelId) ?? []) {
         if (entry.quiet) continue;
@@ -4321,8 +4315,7 @@ export function createUnread({
         // Classified as it would be now: recency may ask before unread has
         // reclassified for the same profile or list change.
         const quiet = entry.agentQuiet || quietAgent(entry.event, channelId);
-        if (quiet && !agentMention({ ...entry, agentQuiet: true }, dm))
-          continue;
+        if (quiet && !agentMention({ ...entry, agentQuiet: true })) continue;
         latest = entry.event;
       }
       return latest;
