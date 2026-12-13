@@ -292,7 +292,14 @@ test("actual composer selects namesakes by exact key, publishes channel/reply ta
   }
   await chip.hover();
   await chip.click();
-  await expect(input.locator("button, a, [tabindex], [title]")).toHaveCount(0);
+  // The editable document holds no controls. The one exception is a
+  // recipient chip's remove X: out of the tab order (Backspace is the keyboard
+  // path), without a tooltip, and acted on only by the pointer.
+  await expect(
+    input.locator(
+      "button:not(.inline-chip-remove), a, [tabindex]:not(.inline-chip-remove), [title]",
+    ),
+  ).toHaveCount(0);
   await expect(page.locator(".buzz-preview-card")).toHaveCount(0);
   await input.press("Escape");
   await page.getByRole("button", { name: "Send message", exact: true }).click();

@@ -231,8 +231,119 @@
     margin-block-start: -0.05em;
   }
 
+  /**
+   * Removable chip, in an editable surface: pointing at it swaps its leading
+   * artwork for an X in the same box, so nothing moves. The chip is unchanged;
+   * its X is a sibling sharing one grid cell with it, set over the artwork.
+   * Pointer-only, and the target is the visible box: a click beside it still
+   * places the caret. Touch keeps the surface's own remove paths.
+   */
+  .inline-chip-removable {
+    display: inline-grid;
+    vertical-align: baseline;
+  }
+
+  .inline-chip-removable > * {
+    grid-area: 1 / 1;
+  }
+
+  .inline-chip-removable > .inline-chip {
+    align-self: baseline;
+  }
+
+  .inline-chip-remove {
+    display: none;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .inline-chip-remove {
+      place-items: center;
+      border: 0;
+      padding: 0;
+      background: none;
+      color: var(--text-standard);
+      font: inherit;
+      line-height: normal;
+      cursor: pointer;
+      opacity: 0;
+      transition:
+        opacity var(--duration-state) var(--easing-state),
+        background-color var(--duration-state) var(--easing-state);
+    }
+
+    .inline-chip-remove svg {
+      width: 0.8em;
+      height: 0.8em;
+    }
+
+    /* The avatar's box: the chip's --space-half inset, then 1lh square. */
+    .inline-chip-remove[data-lead="avatar"] {
+      justify-self: start;
+      align-self: start;
+      margin: var(--space-half);
+      width: 1lh;
+      height: 1lh;
+    }
+
+    /* The sigil's box: after the chip's inset, a square the "@" advance wide
+       (0.966em in the token font, as the spinner assumes), centred on the
+       chip's line. */
+    .inline-chip-remove[data-lead="sigil"] {
+      justify-self: start;
+      align-self: center;
+      margin-inline-start: var(--space-chip-inset);
+      width: 0.966em;
+      height: 0.966em;
+    }
+
+    :where(html[data-message-density="compact"])
+      .inline-chip-remove[data-lead="sigil"] {
+      margin-inline-start: var(--space-half);
+    }
+
+    .inline-chip-removable:hover .inline-chip-remove {
+      display: grid;
+      opacity: 1;
+      @starting-style {
+        opacity: 0;
+      }
+    }
+
+    .inline-chip-removable:has(> .inline-chip[data-muted]) .inline-chip-remove {
+      color: var(--text-metadata);
+    }
+
+    .inline-chip-removable .inline-chip-avatar > *,
+    .inline-chip-removable .inline-chip-trigger {
+      transition:
+        opacity var(--duration-state) var(--easing-state),
+        color var(--duration-state) var(--easing-state);
+    }
+
+    .inline-chip-removable:hover .inline-chip-avatar > * {
+      opacity: 0;
+    }
+
+    .inline-chip-removable:hover .inline-chip-trigger {
+      color: transparent;
+    }
+
+    .inline-chip-remove:hover {
+      background: var(--affordance-subtle-hover);
+    }
+
+    .inline-chip-remove:active {
+      background: var(--affordance-subtle-pressed);
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .inline-chip {
+      transition-duration: 0ms;
+    }
+    .inline-chip-remove,
+    .inline-chip-removable .inline-chip-avatar > *,
+    .inline-chip-removable .inline-chip-trigger {
       transition-duration: 0ms;
     }
     .inline-chip-qualifier[data-reveal] {
